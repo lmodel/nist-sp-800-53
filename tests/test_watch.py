@@ -7,6 +7,7 @@ when NIST moves something: a newer release without the pinned folder, a
 network failure, a file NIST adds, and a tag that names another commit.
 """
 
+import http.client
 import importlib.util
 import io
 import json
@@ -124,9 +125,9 @@ def test_a_changed_file_at_a_newer_release_is_reported(watch, tmp_path):
 
 def test_a_network_failure_is_reported_and_the_other_check_runs(watch, tmp_path):
     """doi.org failing ends the editions check with a line of the report; the
-    catalog check still runs, and the run still fails."""
-    code, report = _run(watch, tmp_path, doi=urllib.error.URLError("down"))
-    assert code == 1
+    catalog check still runs, and the run exits 2."""
+    code, report = _run(watch, tmp_path, doi=urllib.error.URLError(OSError("down")))
+    assert code == 2
     assert "**The editions check could not finish: <urlopen error down>.**" in report
     assert "6 of 6 copied files match" in report
 
@@ -146,3 +147,24 @@ def test_a_moved_tag_is_reported(watch, tmp_path):
     assert code == 1
     assert "no longer names the pinned commit" in report
     assert "`333333333333`" in report
+
+
+@pytest.mark.parametrize(
+    ("err", "unanswered"),
+    [
+        (urllib.error.HTTPError("https://x.example", 403, "no", None, None), True),
+        (urllib.error.HTTPError("https://x.example", 429, "wait", None, None), True),
+        (urllib.error.HTTPError("https://x.example", 503, "busy", None, None), True),
+        (urllib.error.URLError(ConnectionRefusedError()), True),
+        (TimeoutError(), True),
+        (http.client.IncompleteRead(b""), True),
+        (urllib.error.HTTPError("https://x.example", 404, "gone", None, None), False),
+        (urllib.error.HTTPError("https://x.example", 302, "moved", None, None), False),
+        (urllib.error.URLError("refused a redirect"), False),
+        (ValueError("another shape"), False),
+        (FileNotFoundError("a pinned copy"), False),
+    ],
+)
+def test_which_failures_mean_no_answer(watch, err, unanswered):
+    """Only a source that refuses, is busy or breaks off did not answer."""
+    assert watch._unanswered(err) is unanswered

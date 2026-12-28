@@ -23,7 +23,10 @@ It prints a Markdown report, and exits 1 when:
 - a copied file changed upstream, or a copy differs;
 - the pinned tag no longer names the pinned commit;
 - a newer release no longer holds the pinned folder;
-- a check could not finish.
+- an answer is too large or of another shape.
+
+It exits 2 when nothing else needs a person but a source did not answer,
+as on a 403, a 503 or a timeout.
 
 A file NIST adds to the pinned folder is reported for information.
 
@@ -36,6 +39,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -347,27 +351,46 @@ def check_catalog() -> tuple[list[str], bool]:
     return report, attention
 
 
+def _unanswered(err: BaseException) -> bool:
+    """Whether a source did not answer: it refused, was busy or broke off.
+
+    A file that is gone, a refused redirect and an answer of another shape say
+    something about the source, so they need a person at once.
+    """
+    if isinstance(err, urllib.error.HTTPError):
+        return err.code in (403, 408, 429) or err.code >= 500
+    if isinstance(err, urllib.error.URLError):
+        return isinstance(err.reason, OSError)
+    return isinstance(
+        err, (ConnectionError, TimeoutError, EOFError, http.client.HTTPException)
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
         "--report", type=Path, help="Also write the Markdown report to this file"
     )
     args = parser.parse_args(argv)
-    lines, attention = [], False
+    lines, attention, unanswered = [], False, False
     for name, part in (("editions", check_editions), ("catalog", check_catalog)):
         # A network failure in one check is reported, and the other still runs,
         # so a report is always written.
         try:
             found, needs = part()
-        except (urllib.error.URLError, TimeoutError, OSError) as err:
-            found, needs = [f"- **The {name} check could not finish: {err}.**"], True
+        except (OSError, http.client.HTTPException) as err:
+            found = [f"- **The {name} check could not finish: {err}.**"]
+            needs = not _unanswered(err)
+            unanswered = unanswered or not needs
         lines += found
         attention = attention or needs
     text = "\n".join(lines) + "\n"
     print(text, end="")
     if args.report:
         args.report.write_text(text, encoding="utf-8")
-    return 1 if attention else 0
+    if attention:
+        return 1
+    return 2 if unanswered else 0
 
 
 if __name__ == "__main__":
